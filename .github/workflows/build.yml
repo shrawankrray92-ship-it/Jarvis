@@ -23,6 +23,7 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+              <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.RECORD_AUDIO" />
               <uses-permission android:name="android.permission.READ_CONTACTS" />
               <uses-permission android:name="android.permission.CALL_PHONE" />
@@ -94,6 +95,8 @@ jobs:
           import android.provider.Settings
           import android.view.Gravity
           import android.widget.Button
+          import android.widget.EditText
+          import android.widget.ScrollView
           import android.widget.LinearLayout
           import android.widget.TextView
 
@@ -121,6 +124,28 @@ jobs:
                       textSize = 18f
                       gravity = Gravity.CENTER
                   }
+                  val prefs = getSharedPreferences("jarvis", MODE_PRIVATE)
+                  val keyBox = EditText(this).apply {
+                      hint = "Gemini API key यहाँ पेस्ट करें"
+                      setSingleLine(true)
+                      setText(prefs.getString("gemini_key", ""))
+                  }
+                  val save = Button(this).apply {
+                      text = "💾 key सेव करो"
+                      setOnClickListener {
+                          prefs.edit()
+                              .putString("gemini_key", keyBox.text.toString().trim())
+                              .putString("model", "")
+                              .apply()
+                          status.text = "API key सेव हो गई ✅"
+                      }
+                  }
+                  val getKey = Button(this).apply {
+                      text = "🔑 मुफ़्त key बनाने का पेज"
+                      setOnClickListener {
+                          startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")))
+                      }
+                  }
                   val stop = Button(this).apply {
                       text = "⏹ जारविस बंद करो"
                       setOnClickListener {
@@ -132,14 +157,18 @@ jobs:
                       text = "▶ जारविस चालू करो"
                       setOnClickListener { ensureSetup() }
                   }
-                  setContentView(LinearLayout(this).apply {
+                  val box = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       gravity = Gravity.CENTER
                       setPadding(48, 48, 48, 48)
                       addView(status)
+                      addView(getKey)
+                      addView(keyBox)
+                      addView(save)
                       addView(start)
                       addView(stop)
-                  })
+                  }
+                  setContentView(ScrollView(this).apply { addView(box) })
               }
 
               override fun onResume() {
@@ -270,6 +299,193 @@ jobs:
               }
           }
           JARVIS_EOF
+      - name: Write Ai.kt
+        run: |
+          mkdir -p $(dirname src/main/java/com/example/jarvis/Ai.kt)
+          cat > src/main/java/com/example/jarvis/Ai.kt << 'JARVIS_EOF'
+          package com.example.jarvis
+
+          import android.content.Context
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.io.IOException
+          import java.net.HttpURLConnection
+          import java.net.URL
+
+          class AiResult(val ok: Boolean, val text: String)
+
+          class Ai(ctx: Context) {
+
+              private val prefs = ctx.getSharedPreferences("jarvis", Context.MODE_PRIVATE)
+              private val history = ArrayList<Pair<String, String>>()
+              private val base = "https://generativelanguage.googleapis.com/v1beta/models"
+
+              private val system = """
+          तुम "जारविस" हो, Iron Man के जारविस जैसा फ़ोन सहायक. यूज़र को "सर" कहकर बुलाओ.
+          नियम:
+          1. जवाब हमेशा सरल हिंदी (देवनागरी) में दो, ज़्यादा से ज़्यादा 2 से 3 छोटे वाक्य. कोई मार्कडाउन, तारे, सूची या इमोजी नहीं.
+          2. अगर यूज़र फ़ोन पर कोई काम करवाना चाहता है (कॉल, मैसेज, ऐप खोलना, अलार्म, टाइमर, कैमरा, टॉर्च, आवाज़, गाना, रास्ता, सेटिंग, खोज), तो सिर्फ़ एक लाइन लिखो जो ACTION: से शुरू हो, और उसके बाद इनमें से किसी एक रूप में छोटा हिंदी कमांड हो:
+          - मम्मी को कॉल करो
+          - पापा को व्हाट्सएप पर मैसेज भेजो कि मैं लेट आऊँगा
+          - राहुल को मैसेज भेजो कि मैं आ रहा हूँ
+          - इंस्टाग्राम खोलो
+          - सुबह 6 बजे का अलार्म लगाओ
+          - 10 मिनट का टाइमर लगाओ
+          - कैमरा खोलो
+          - वीडियो बनाओ
+          - टॉर्च चालू करो
+          - टॉर्च बंद करो
+          - आवाज़ बढ़ाओ
+          - आवाज़ कम करो
+          - आवाज़ फुल करो
+          - आवाज़ म्यूट करो
+          - यूट्यूब पर अरिजीत सिंह के गाने चलाओ
+          - जयपुर का रास्ता बताओ
+          - वाईफाई खोलो
+          - ब्लूटूथ खोलो
+          - सेटिंग खोलो
+          - गूगल पर आज की खबरें सर्च करो
+          - अगला गाना
+          - पिछला गाना
+          - गाना रोको
+          3. समय, तारीख और बैटरी की जानकारी तुम्हारे पास नहीं है. इनके लिए ACTION: अभी कितने बजे हैं, ACTION: आज की तारीख क्या है, या ACTION: बैटरी कितनी है लिखो.
+          4. बाकी सब बातों (सामान्य ज्ञान, गणित, सलाह, बातचीत) का सीधा और सही जवाब दो. पक्का पता न हो तो साफ़ कहो.
+          """.trimIndent()
+
+              fun hasKey(): Boolean = key().isNotEmpty()
+
+              private fun key(): String = (prefs.getString("gemini_key", "") ?: "").trim()
+
+              fun ask(userText: String): AiResult {
+                  val k = key()
+                  if (k.isEmpty()) return AiResult(false, "NOKEY")
+
+                  val cached = prefs.getString("model", "") ?: ""
+                  if (cached.isNotEmpty()) {
+                      val r = generate(k, cached, userText)
+                      if (r.ok) {
+                          remember(userText, r.text)
+                          return r
+                      }
+                      if (r.text == "BADKEY" || r.text == "NET") return r
+                      prefs.edit().putString("model", "").apply()
+                  }
+
+                  val models = listModels(k)
+                  if (models.isEmpty()) return AiResult(false, "NOMODEL")
+                  var last = AiResult(false, "ERR")
+                  for (m in models.take(5)) {
+                      val r = generate(k, m, userText)
+                      if (r.ok) {
+                          prefs.edit().putString("model", m).apply()
+                          remember(userText, r.text)
+                          return r
+                      }
+                      last = r
+                      if (r.text == "BADKEY" || r.text == "NET") return r
+                  }
+                  return last
+              }
+
+              private fun remember(user: String, reply: String) {
+                  history.add(Pair("user", user))
+                  history.add(Pair("model", reply))
+                  while (history.size > 6) history.removeAt(0)
+              }
+
+              private fun listModels(k: String): List<String> {
+                  val out = ArrayList<String>()
+                  try {
+                      val c = URL("$base?pageSize=200").openConnection() as HttpURLConnection
+                      c.setRequestProperty("x-goog-api-key", k)
+                      c.connectTimeout = 8000
+                      c.readTimeout = 10000
+                      if (c.responseCode != 200) return out
+                      val body = c.inputStream.bufferedReader().use { it.readText() }
+                      val arr = JSONObject(body).optJSONArray("models") ?: return out
+                      val skip = listOf(
+                          "image", "live", "tts", "audio", "native", "embedding", "robotics",
+                          "computer", "vision", "exp", "thinking", "gemma"
+                      )
+                      for (i in 0 until arr.length()) {
+                          val o = arr.getJSONObject(i)
+                          val name = o.optString("name").removePrefix("models/")
+                          val methods = o.optJSONArray("supportedGenerationMethods") ?: continue
+                          var ok = false
+                          for (j in 0 until methods.length()) {
+                              if (methods.getString(j) == "generateContent") ok = true
+                          }
+                          if (!ok) continue
+                          val n = name.lowercase()
+                          if (!n.contains("flash")) continue
+                          if (skip.any { n.contains(it) }) continue
+                          out.add(name)
+                      }
+                  } catch (e: Exception) {
+                      return out
+                  }
+                  return out.sortedWith(
+                      compareBy<String>(
+                          { if (it.contains("lite")) 0 else 1 },
+                          { if (it.contains("preview")) 1 else 0 }
+                      ).thenByDescending { it }
+                  )
+              }
+
+              private fun generate(k: String, model: String, userText: String): AiResult {
+                  try {
+                      val contents = JSONArray()
+                      for ((role, text) in history) {
+                          contents.put(
+                              JSONObject().put("role", role)
+                                  .put("parts", JSONArray().put(JSONObject().put("text", text)))
+                          )
+                      }
+                      contents.put(
+                          JSONObject().put("role", "user")
+                              .put("parts", JSONArray().put(JSONObject().put("text", userText)))
+                      )
+                      val body = JSONObject()
+                          .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
+                          .put("contents", contents)
+                          .put("generationConfig", JSONObject().put("maxOutputTokens", 1024).put("temperature", 0.6))
+
+                      val c = URL("$base/$model:generateContent").openConnection() as HttpURLConnection
+                      c.requestMethod = "POST"
+                      c.doOutput = true
+                      c.connectTimeout = 8000
+                      c.readTimeout = 25000
+                      c.setRequestProperty("Content-Type", "application/json")
+                      c.setRequestProperty("x-goog-api-key", k)
+                      c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+
+                      val code = c.responseCode
+                      val stream = if (code in 200..299) c.inputStream else c.errorStream
+                      val resp = stream?.bufferedReader()?.use { it.readText() } ?: ""
+                      if (code in 200..299) {
+                          val parts = JSONObject(resp).getJSONArray("candidates").getJSONObject(0)
+                              .getJSONObject("content").getJSONArray("parts")
+                          val sb = StringBuilder()
+                          for (i in 0 until parts.length()) sb.append(parts.getJSONObject(i).optString("text"))
+                          val t = sb.toString().trim()
+                          return if (t.isEmpty()) AiResult(false, "EMPTY") else AiResult(true, t)
+                      }
+                      val badKey = resp.contains("API_KEY_INVALID") || resp.contains("API key not valid")
+                      return when {
+                          badKey -> AiResult(false, "BADKEY")
+                          code == 404 -> AiResult(false, "NOTFOUND")
+                          code == 429 -> AiResult(false, "RATE")
+                          code == 401 || code == 403 -> AiResult(false, "DENIED")
+                          else -> AiResult(false, "ERR$code")
+                      }
+                  } catch (e: IOException) {
+                      return AiResult(false, "NET")
+                  } catch (e: Exception) {
+                      return AiResult(false, "ERR")
+                  }
+              }
+          }
+          JARVIS_EOF
       - name: Write JarvisService.kt
         run: |
           mkdir -p $(dirname src/main/java/com/example/jarvis/JarvisService.kt)
@@ -327,6 +543,9 @@ jobs:
               private var ringNumber: String? = null
               private var callDecisionUntil = 0L
               private var receiverRegistered = false
+              private var destroyed = false
+              private var aiBusy = false
+              private val ai by lazy { Ai(this) }
 
               private val wakeRegex = Regex(
                   nfc("jarvis|jarwis|जारविस|जार्विस|जर्विस|जारवीस|जार्वीस|जरविस|जारबिस|जार विस|जारविश|जार्विश|जार्वी|जारव")
@@ -360,6 +579,7 @@ jobs:
               override fun onBind(intent: Intent?): IBinder? = null
 
               override fun onDestroy() {
+                  destroyed = true
                   handler.removeCallbacksAndMessages(null)
                   unmuteNow()
                   try {
@@ -416,6 +636,7 @@ jobs:
                   val t = tts ?: return
                   if (status != TextToSpeech.SUCCESS) return
                   t.language = Locale("hi", "IN")
+                  t.setSpeechRate(1.1f)
                   t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                       override fun onStart(id: String?) {}
                       override fun onError(id: String?) { handler.post { finishSpeaking() } }
@@ -574,8 +795,52 @@ jobs:
                       buzz()
                       return
                   }
-                  val handled = commands?.handle(cmd, m != null) ?: false
-                  if (!handled && m != null) speak("समझ नहीं आया")
+                  val cm = commands ?: return
+                  if (cm.handle(cmd, false)) return
+                  if (ai.hasKey()) {
+                      askAi(cmd)
+                  } else {
+                      val handled = cm.handle(cmd, true)
+                      if (!handled && m != null) speak("समझ नहीं आया. ऐप में API key डालेंगे तो मैं हर सवाल का जवाब दूँगा.")
+                  }
+              }
+
+              // ------------------------------------------------------------
+              // AI से जवाब
+              private fun askAi(text: String) {
+                  if (aiBusy) return
+                  aiBusy = true
+                  Thread {
+                      val r = ai.ask(text)
+                      handler.post {
+                          aiBusy = false
+                          if (!destroyed) onAiResult(r)
+                      }
+                  }.start()
+              }
+
+              private fun onAiResult(r: AiResult) {
+                  if (!r.ok) {
+                      speak(
+                          when (r.text) {
+                              "BADKEY" -> "API key सही नहीं है सर"
+                              "NET" -> "इंटरनेट नहीं चल रहा सर"
+                              "RATE" -> "अभी बहुत सवाल हो गए सर, थोड़ी देर बाद पूछिए"
+                              "NOMODEL", "DENIED", "NOTFOUND" -> "इस key से जवाब नहीं मिल रहा सर"
+                              else -> "जवाब नहीं आ पाया सर"
+                          }
+                      )
+                      return
+                  }
+                  val reply = r.text.trim()
+                  val idx = reply.indexOf("ACTION:")
+                  if (idx >= 0) {
+                      val c = reply.substring(idx + 7).lines().first().trim()
+                      if (c.isNotEmpty() && commands?.handle(c, false) == true) return
+                      speak("यह काम मैं नहीं कर पाया सर")
+                  } else {
+                      speak(reply.replace(Regex("[*#`_]"), ""))
+                  }
               }
 
               // ------------------------------------------------------------
@@ -731,18 +996,29 @@ jobs:
 
               private fun has(t: String, vararg w: String): Boolean = w.any { t.contains(nfc(it)) }
 
+              private var lastWarn = 0L
+
               private fun launch(i: Intent): Boolean {
                   i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                  return try {
+                  val ok = try {
                       ctx.startActivity(i)
                       true
                   } catch (e: Exception) {
                       false
                   }
+                  if (!Settings.canDrawOverlays(ctx)) {
+                      val now = System.currentTimeMillis()
+                      if (now - lastWarn > 60000) {
+                          lastWarn = now
+                          say("ऐप खोलने के लिए Display over other apps की अनुमति चालू कीजिए")
+                      }
+                      return false
+                  }
+                  return ok
               }
 
-              private fun google(q: String) {
-                  launch(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(q))))
+              private fun google(q: String): Boolean {
+                  return launch(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(q))))
               }
 
               // ---------------------------------------------------------------
@@ -751,7 +1027,7 @@ jobs:
                       .replace("।", " ").replace("?", " ").replace(",", " ")
                       .replace(Regex("\\s+"), " ").trim()
                   if (t.isEmpty()) return false
-                  return stopCmd(t) || smallTalk(t) || timeDate(t) || battery(t) || dictionary(t) ||
+                  return stopCmd(t) || smallTalk(t) || dictionary(t) || timeDate(t) || battery(t) ||
                           alarmTimer(t) || messaging(t) || phoneCall(t) || camera(t) || torch(t) ||
                           volume(t) || media(t) || ytSearch(t) || settingsCmd(t) || maps(t) ||
                           webSearch(t) || math(t) || openApp(t) || (explicit && questionFallback(t))
@@ -794,16 +1070,17 @@ jobs:
               }
 
               private fun timeDate(t: String): Boolean {
-                  if (has(t, "कितने बजे", "कितना बजा", "टाइम क्या", "समय क्या", "टाइम बताओ", "समय बताओ", "what time")) {
-                      val c = Calendar.getInstance()
-                      say("अभी " + spokenTime(c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE)) + " हुए हैं")
-                      return true
-                  }
-                  if (has(t, "तारीख", "डेट क्या", "आज कौन सा दिन", "आज का दिन", "आज क्या दिन")) {
+                  if (has(t, "अलार्म", "alarm", "टाइमर", "timer")) return false
+                  if (has(t, "तारीख", "तिथि", "डेट", "कौन सा दिन", "कौन-सा दिन", "आज का दिन", "आज क्या दिन", "date", "today")) {
                       val c = Calendar.getInstance()
                       val d = dayNames[c.get(Calendar.DAY_OF_WEEK) - 1]
                       val m = monthNames[c.get(Calendar.MONTH)]
                       say("आज $d है, ${c.get(Calendar.DAY_OF_MONTH)} $m ${c.get(Calendar.YEAR)}")
+                      return true
+                  }
+                  if (has(t, "समय", "टाइम", "बजे", "time")) {
+                      val c = Calendar.getInstance()
+                      say("अभी " + spokenTime(c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE)) + " हुए हैं")
                       return true
                   }
                   return false
@@ -870,7 +1147,7 @@ jobs:
                       val i = Intent(AlarmClock.ACTION_SET_TIMER)
                           .putExtra(AlarmClock.EXTRA_LENGTH, secs)
                           .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-                      say(if (launch(i)) "टाइमर लगा दिया" else "टाइमर नहीं लगा पाया")
+                      if (launch(i)) say("टाइमर लगा दिया")
                       return true
                   }
                   if (!has(t, "अलार्म", "alarm")) return false
@@ -900,7 +1177,7 @@ jobs:
                       .putExtra(AlarmClock.EXTRA_MINUTES, m)
                       .putExtra(AlarmClock.EXTRA_MESSAGE, "Jarvis")
                       .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-                  say(if (launch(i)) spokenTime(h, m) + " का अलार्म लगा दिया" else "अलार्म नहीं लगा पाया")
+                  if (launch(i)) say(spokenTime(h, m) + " का अलार्म लगा दिया")
                   return true
               }
 
@@ -1054,17 +1331,17 @@ jobs:
                   }
                   if (!has(t, "आवाज", "वॉल्यूम", "volume", "साउंड")) return false
                   val full = has(t, "फुल", "पूरी", "मैक्स", "max")
+          JARVIS_EOF
+      - name: Write Commands.kt part 2
+        run: |
+          mkdir -p $(dirname src/main/java/com/example/jarvis/Commands.kt)
+          cat >> src/main/java/com/example/jarvis/Commands.kt << 'JARVIS_EOF'
                   val up = has(t, "बढ़ा", "बढा", "ज्यादा", "ज़्यादा", "तेज", "up")
                   val down = has(t, "कम", "घटा", "धीमा", "धीरे", "हल्का", "down")
                   val mute = has(t, "म्यूट", "mute", "बंद")
                   val flag = AudioManager.FLAG_SHOW_UI
                   when {
                       mute -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, flag)
-          JARVIS_EOF
-      - name: Write Commands.kt part 2
-        run: |
-          mkdir -p $(dirname src/main/java/com/example/jarvis/Commands.kt)
-          cat >> src/main/java/com/example/jarvis/Commands.kt << 'JARVIS_EOF'
                       full -> am.setStreamVolume(AudioManager.STREAM_MUSIC, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC), flag)
                       up -> repeat(3) { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, flag) }
                       down -> repeat(3) { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, flag) }
@@ -1269,8 +1546,7 @@ jobs:
               private fun questionFallback(t: String): Boolean {
                   if (!has(t, "क्या", "कौन", "कब", "कहाँ", "कहां", "कैसे", "क्यों", "कितना", "कितनी",
                           "कितने", "किसने", "what", "who", "when", "where", "how", "why", "बताओ", "बताइए")) return false
-                  say("यह मुझे नहीं पता सर. इंटरनेट पर खोज रहा हूँ.")
-                  google(t)
+                  if (google(t)) say("यह मुझे नहीं पता सर. इंटरनेट पर खोज रहा हूँ.")
                   return true
               }
           }
