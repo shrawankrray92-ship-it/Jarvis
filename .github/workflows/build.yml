@@ -34,6 +34,7 @@ jobs:
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
               <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <uses-permission android:name="android.permission.VIBRATE" />
               <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
               <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
               <uses-permission android:name="android.permission.SET_ALARM" />
@@ -294,6 +295,8 @@ jobs:
           import android.os.IBinder
           import android.os.Looper
           import android.os.PowerManager
+          import android.os.VibrationEffect
+          import android.os.Vibrator
           import android.provider.ContactsContract
           import android.speech.RecognitionListener
           import android.speech.RecognizerIntent
@@ -372,18 +375,36 @@ jobs:
                   super.onDestroy()
               }
 
+              private fun buildNotif(text: String): Notification =
+                  Notification.Builder(this, "jarvis")
+                      .setContentTitle("Jarvis चालू है")
+                      .setContentText(text)
+                      .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                      .setOngoing(true)
+                      .build()
+
+              private fun updateNotif(text: String) {
+                  try {
+                      getSystemService(NotificationManager::class.java).notify(1, buildNotif(text))
+                  } catch (e: Exception) {
+                  }
+              }
+
+              private fun buzz() {
+                  try {
+                      val v = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                      v.vibrate(VibrationEffect.createOneShot(120, VibrationEffect.DEFAULT_AMPLITUDE))
+                  } catch (e: Exception) {
+                  }
+              }
+
               private fun startAsForeground() {
                   val channelId = "jarvis"
                   val nm = getSystemService(NotificationManager::class.java)
                   nm.createNotificationChannel(
                       NotificationChannel(channelId, "Jarvis", NotificationManager.IMPORTANCE_LOW)
                   )
-                  val n = Notification.Builder(this, channelId)
-                      .setContentTitle("Jarvis चालू है")
-                      .setContentText("\"जारविस\" बोलकर कमांड दीजिए")
-                      .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-                      .setOngoing(true)
-                      .build()
+                  val n = buildNotif("\"जारविस\" बोलकर कमांड दीजिए")
                   if (Build.VERSION.SDK_INT >= 30)
                       startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
                   else startForeground(1, n)
@@ -501,7 +522,7 @@ jobs:
                               ?: list[0]
                           process(pick)
                       }
-                      listen()
+                      listen(if (System.currentTimeMillis() < awakeUntil) 150 else 500)
                   }
 
                   override fun onError(error: Int) {
@@ -534,6 +555,7 @@ jobs:
               private fun process(raw: String) {
                   val now = System.currentTimeMillis()
                   val text = nfc(raw.lowercase(Locale.getDefault())).trim()
+                  if (text.isNotEmpty()) updateNotif("सुना: " + text.take(60))
 
                   if (ringing && now < callDecisionUntil) {
                       if (callDecision(text)) return
@@ -549,7 +571,7 @@ jobs:
                   awakeUntil = now + 8000
 
                   if (cmd.isEmpty()) {
-                      speak("जी सर?")
+                      buzz()
                       return
                   }
                   val handled = commands?.handle(cmd, m != null) ?: false
