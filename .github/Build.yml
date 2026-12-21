@@ -1,0 +1,64 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - name: Build offline dictionary
+        continue-on-error: true
+        run: |
+          mkdir -p src/main/assets
+          curl -sSL -o /tmp/ehd.csv "https://raw.githubusercontent.com/bdrillard/english-hindi-dictionary/master/English-Hindi%20Dictionary.csv"
+          python3 - <<'PY'
+          import csv, sqlite3, os, unicodedata
+          out = "src/main/assets/dict.db"
+          tmp = out + ".tmp"
+          if os.path.exists(tmp):
+              os.remove(tmp)
+          en = {}
+          hi = {}
+          with open("/tmp/ehd.csv", encoding="utf-8", newline="") as f:
+              r = csv.reader(f)
+              next(r, None)
+              for row in r:
+                  if len(row) < 2:
+                      continue
+                  e = unicodedata.normalize("NFC", row[0]).strip().lower()
+                  h = unicodedata.normalize("NFC", row[1]).strip()
+                  if not e or not h or len(e) > 40 or len(h) > 120:
+                      continue
+                  a = en.setdefault(e, [])
+                  if h not in a and len(a) < 4:
+                      a.append(h)
+                  b = hi.setdefault(h, [])
+                  if e not in b and len(b) < 4:
+                      b.append(e)
+          db = sqlite3.connect(tmp)
+          db.execute("CREATE TABLE en (w TEXT PRIMARY KEY, h TEXT)")
+          db.execute("CREATE TABLE hi (h TEXT PRIMARY KEY, e TEXT)")
+          db.executemany("INSERT INTO en VALUES (?,?)", [(k, "; ".join(v)) for k, v in en.items()])
+          db.executemany("INSERT INTO hi VALUES (?,?)", [(k, ", ".join(v)) for k, v in hi.items()])
+          db.commit()
+          db.close()
+          os.replace(tmp, out)
+          print("dictionary entries:", len(en), len(hi))
+          PY
+          ls -la src/main/assets || true
+      - run: gradle assembleDebug --no-daemon
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: Jarvis v${{ github.run_number }}
+          files: build/outputs/apk/debug/*.apk
