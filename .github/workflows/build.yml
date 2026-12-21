@@ -9,7 +9,7 @@ jobs:
       - name: Unzip Jarvis Project
         run: |
           ls -la
-          unzip -o Jarvis-Project.zip
+                    unzip -o "*.zip"
           ls -la
 
       - uses: actions/setup-java@v4
