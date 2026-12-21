@@ -1,0 +1,341 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - name: Write AndroidManifest.xml
+        run: |
+          mkdir -p $(dirname src/main/AndroidManifest.xml)
+          cat > src/main/AndroidManifest.xml << 'JARVIS_EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+ <uses-permission android:name="android.permission.INTERNET"/>
+ <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+ <uses-permission android:name="android.permission.READ_CONTACTS"/>
+ <uses-permission android:name="android.permission.CALL_PHONE"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+ <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+ <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+ <uses-permission android:name="android.permission.WAKE_LOCK"/>
+ <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+ <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
+ <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+ <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
+ <uses-permission android:name="android.permission.SEND_SMS"/>
+ <uses-permission android:name="android.permission.CAMERA"/>
+ <uses-permission android:name="android.permission.FLASHLIGHT"/>
+ <uses-permission android:name="android.permission.SET_ALARM"/>
+ <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+ <uses-permission android:name="android.permission.VIBRATE"/>
+ <queries><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
+ <intent><action android:name="android.speech.RecognitionService"/></intent></queries>
+ <application android:label="Jarvis" android:theme="@android:style/Theme.Material.Light" android:usesCleartextTraffic="true">
+  <activity android:name=".MainActivity" android:exported="true">
+   <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+  </activity>
+  <service android:name=".JarvisService" android:exported="false" android:foregroundServiceType="microphone"/>
+  <receiver android:name=".BootReceiver" android:exported="true">
+   <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter>
+  </receiver>
+ </application>
+</manifest>
+          JARVIS_EOF
+      - name: Write MainActivity.kt
+        run: |
+          mkdir -p $(dirname src/main/java/com/example/jarvis/MainActivity.kt)
+          cat > src/main/java/com/example/jarvis/MainActivity.kt << 'JARVIS_EOF'
+package com.example.jarvis
+import android.Manifest;import android.app.Activity;import android.content.Intent;import android.content.pm.PackageManager
+import android.net.Uri;import android.os.Bundle;import android.os.PowerManager;import android.provider.Settings
+import android.view.Gravity;import android.widget.*
+class MainActivity:Activity(){
+ lateinit var status:TextView;var asked=false;var askedOverlay=false;var askedBattery=false
+ val perms=arrayOf(Manifest.permission.RECORD_AUDIO,Manifest.permission.READ_CONTACTS,Manifest.permission.CALL_PHONE,Manifest.permission.POST_NOTIFICATIONS,Manifest.permission.SEND_SMS,Manifest.permission.CAMERA)
+ override fun onCreate(b:Bundle?){super.onCreate(b)
+  status=TextView(this).apply{text="Jarvis taiyaar ho raha hai...";textSize=18f;gravity=Gravity.CENTER}
+  val prefs=getSharedPreferences("jarvis",MODE_PRIVATE)
+  val keyBox=EditText(this).apply{hint="Gemini API key yahan paste karo (online jawab ke liye)";setSingleLine(true);setText(prefs.getString("gemini_key",""))}
+  val save=Button(this).apply{text="Key Save Karo";setOnClickListener{prefs.edit().putString("gemini_key",keyBox.text.toString().trim()).apply();status.text="API key save ho gayi"}}
+  val getKey=Button(this).apply{text="Muft Key Banane Ka Page";setOnClickListener{startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://aistudio.google.com/apikey")))}}
+  val start=Button(this).apply{text="Jarvis Chalu Karo";setOnClickListener{ensure()}}
+  val stop=Button(this).apply{text="Jarvis Band Karo";setOnClickListener{stopService(Intent(this@MainActivity,JarvisService::class.java));status.text="Jarvis band hai"}}
+  val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(48,48,48,48);addView(status);addView(getKey);addView(keyBox);addView(save);addView(start);addView(stop)}
+  setContentView(ScrollView(this).apply{addView(box)})}
+ override fun onResume(){super.onResume();ensure()}
+ override fun onRequestPermissionsResult(r:Int,p:Array<out String>,g:IntArray){super.onRequestPermissionsResult(r,p,g);ensure()}
+ fun ensure(){
+  val missing=perms.filter{checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED}
+  if(missing.isNotEmpty()&&!asked){asked=true;requestPermissions(missing.toTypedArray(),1);return}
+  if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){status.text="Mic ki permission zaroori hai";return}
+  if(!Settings.canDrawOverlays(this)&&!askedOverlay){askedOverlay=true;status.text="Display over other apps ON karo";startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:$packageName")));return}
+  val pm=getSystemService(PowerManager::class.java)
+  if(!pm.isIgnoringBatteryOptimizations(packageName)&&!askedBattery){askedBattery=true;try{startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,Uri.parse("package:$packageName")))}catch(e:Exception){};return}
+  try{startForegroundService(Intent(this,JarvisService::class.java));status.text="Jarvis chalu hai\nScreen band karke bhi bolo:\nWhatsApp kholo / Mummy ko call karo"}catch(e:Exception){status.text="Chalu nahi hua: "+e.message}}
+}
+          JARVIS_EOF
+      - name: Write BootReceiver.kt
+        run: |
+          mkdir -p $(dirname src/main/java/com/example/jarvis/BootReceiver.kt)
+          cat > src/main/java/com/example/jarvis/BootReceiver.kt << 'JARVIS_EOF'
+package com.example.jarvis
+import android.content.*
+class BootReceiver:BroadcastReceiver(){override fun onReceive(c:Context,i:Intent){if(i.action==Intent.ACTION_BOOT_COMPLETED){try{c.startForegroundService(Intent(c,JarvisService::class.java))}catch(e:Exception){}}}}
+          JARVIS_EOF
+      - name: Write JarvisService.kt
+        run: |
+          mkdir -p $(dirname src/main/java/com/example/jarvis/JarvisService.kt)
+          cat > src/main/java/com/example/jarvis/JarvisService.kt << 'JARVIS_EOF'
+package com.example.jarvis
+import android.app.*;import android.content.*;import android.content.pm.PackageManager;import android.graphics.Color;import android.graphics.PixelFormat
+import android.net.*;import android.os.*;import android.provider.ContactsContract;import android.provider.Settings;import android.speech.*;import android.speech.tts.TextToSpeech
+import android.view.*;import android.widget.TextView
+import org.json.*;import android.media.AudioManager;import android.hardware.camera2.CameraManager;import android.provider.AlarmClock;import android.provider.MediaStore;import android.telephony.SmsManager;import android.view.KeyEvent;import android.media.session.MediaSessionManager
+import java.net.*;import java.text.SimpleDateFormat;import java.util.*;import kotlin.concurrent.thread
+
+class JarvisService:Service(),TextToSpeech.OnInitListener{
+ lateinit var tts:TextToSpeech;var sr:SpeechRecognizer?=null;var overlay:TextView?=null;var wm:WindowManager?=null;var busy=false
+ override fun onCreate(){super.onCreate();tts=TextToSpeech(this,this)
+  val ch=NotificationChannel("j","Jarvis",NotificationManager.IMPORTANCE_LOW);getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+  // POINT 2: Screen OFF me bhi sunna = Foreground Service + WakeLock
+  try{(getSystemService(POWER_SERVICE)as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Jarvis::Lock").acquire(10*60*60*1000L)}catch(e:Exception){}
+  val n=Notification.Builder(this,"j").setContentTitle("Jarvis sun raha hai").setContentText("Screen band ho tab bhi bolo").setSmallIcon(android.R.drawable.ic_btn_speak_now).build()
+  startForeground(1,n);showOverlay("Jarvis sun raha hai...")
+  Handler(Looper.getMainLooper()).postDelayed({listen()},600)}
+ override fun onInit(s:Int){tts.language=Locale("hi","IN")}
+ override fun onStartCommand(i:Intent?,f:Int,id:Int)=START_STICKY
+ override fun onBind(i:Intent?)=null
+ override fun onDestroy(){sr?.destroy();tts.shutdown();super.onDestroy()}
+
+ // Hinglish display: Devanagari shabdon ko Roman me badlo
+ fun hinglish(s:String):String{var t=s
+  val m=linkedMapOf("जारविस" to "Jarvis","खोलो" to "kholo","खोल" to "khol","चालू" to "chalu","बंद" to "band","कॉल" to "call","करो" to "karo","क्या" to "kya","है" to "hai","मुझे" to "mujhe","बताओ" to "batao","व्हाट्सएप" to "WhatsApp","यूट्यूब" to "YouTube","इंस्टाग्राम" to "Instagram","फेसबुक" to "Facebook","कैमरा" to "camera","मम्मी" to "mummy","पापा" to "papa","समय" to "time","आज" to "aaj","कितने" to "kitne","बजे" to "baje","रिसर्च" to "research","करके" to "karke","इंस्टॉल" to "install","गाना" to "gana","चलाओ" to "chalao","टॉर्च" to "torch","अलार्म" to "alarm","लगाओ" to "lagao")
+  for((k,v)in m)t=t.replace(k,v);return t}
+ fun norm(s:String)=hinglish(s).lowercase().replace(Regex("[^a-z0-9 ]")," ").replace(Regex("\\s+")," ").trim()
+ fun showOverlay(t:String){if(!Settings.canDrawOverlays(this))return;Handler(Looper.getMainLooper()).post{try{
+  if(overlay==null){wm=getSystemService(WINDOW_SERVICE)as WindowManager;overlay=TextView(this).apply{setBackgroundColor(Color.parseColor("#CC000000"));setTextColor(Color.WHITE);textSize=18f;setPadding(30,20,30,20)}
+   val p=WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.WRAP_CONTENT,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,PixelFormat.TRANSLUCENT);p.gravity=Gravity.TOP or Gravity.CENTER_HORIZONTAL;p.y=80;wm?.addView(overlay,p)}
+  overlay?.text=hinglish(t)}catch(e:Exception){}}}
+ fun speak(t:String){showOverlay(t);tts.speak(t,TextToSpeech.QUEUE_FLUSH,null,"1")}
+
+ fun listen(){if(busy)return;try{sr?.destroy()}catch(e:Exception){}
+  if(!SpeechRecognizer.isRecognitionAvailable(this)){Handler(Looper.getMainLooper()).postDelayed({listen()},2000);return}
+  sr=SpeechRecognizer.createSpeechRecognizer(this)
+  sr?.setRecognitionListener(object:RecognitionListener{
+   override fun onResults(b:Bundle?){val txt=b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?:""
+    if(txt.isNotBlank()){showOverlay(txt);handle(txt)};Handler(Looper.getMainLooper()).postDelayed({listen()},700)}
+   override fun onError(e:Int){Handler(Looper.getMainLooper()).postDelayed({listen()},900)}
+   override fun onReadyForSpeech(p:Bundle?){};override fun onBeginningOfSpeech(){};override fun onRmsChanged(r:Float){}
+   override fun onBufferReceived(b:ByteArray?){};override fun onEndOfSpeech(){};override fun onPartialResults(b:Bundle?){val t=b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull();if(!t.isNullOrBlank())showOverlay(t)};override fun onEvent(t:Int,p:Bundle?){}})
+  val i=Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply{
+   putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+   // Hindi + English dono samjhega
+   putExtra(RecognizerIntent.EXTRA_LANGUAGE,"hi-IN");putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE,"hi-IN")
+   putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE,false)
+   // POINT 3: Net na ho to offline speech try karo
+   putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,!online())
+   putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,true)}
+  try{sr?.startListening(i)}catch(e:Exception){Handler(Looper.getMainLooper()).postDelayed({listen()},1200)}}
+
+ fun online():Boolean{val cm=getSystemService(CONNECTIVITY_SERVICE)as ConnectivityManager;return cm.activeNetwork!=null}
+
+ fun handle(raw:String){val q=norm(raw)
+  // POINT 1: KOI BHI installed app kholo, fatfat
+  val openWords=listOf("kholo","khol do","open karo","open","chalu karo","start karo","chalao")
+  if(openWords.any{q.contains(it)}){
+   var name=q;for(w in openWords+listOf("jarvis","please","app","ko","do"))name=name.replace(w," ")
+   name=name.trim()
+   if(name.isNotEmpty()&&openApp(name)){speak(name+" khol diya");return}
+   if(name.isNotEmpty()){ // app nahi mila
+    if(online()){speak(name+" phone me nahi hai, Play Store khol raha hu, install kar lo")
+     try{startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("market://search?q="+Uri.encode(name))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}catch(e:Exception){startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://play.google.com/store/search?q="+Uri.encode(name))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}}
+    else speak(name+" installed nahi hai aur net bhi band hai");return}}
+  // CALL - screen off me bhi
+  if(q.contains("call")||q.contains("phone karo")){
+   var name=q.replace("call karo","").replace("call","").replace("phone karo","").replace("jarvis","").replace("ko","").trim()
+   // number bola ho to seedha call
+   val digits=name.filter{it.isDigit()}
+   if(digits.length>=10){callNumber(digits);speak("Call kar raha hu");return}
+   if(callContact(name))speak(name+" ko call kar raha hu")else speak(name+" contact me nahi mila");return}
+  if(q.contains("time")||q.contains("kitne baje")){speak("Abhi "+SimpleDateFormat("hh:mm a",Locale.ENGLISH).format(Date())+" baje hain");return}
+  if(q.contains("date")||q.contains("tarikh")){speak("Aaj "+SimpleDateFormat("dd MMMM yyyy",Locale.ENGLISH).format(Date())+" hai");return}
+
+  // ===== SAB KUCH OFFLINE COMMANDS (net ki zaroorat nahi) =====
+  // WhatsApp message: "Mummy ko whatsapp par message bhejo ki main aa raha hu"
+  if(q.contains("whatsapp")&&(q.contains("message")||q.contains("msg")||q.contains("bhejo"))){
+   val parts=raw.split(Regex("(?i)ki |कि "),limit=2);val msg=if(parts.size>1)parts[1] else "Hello"
+   var name=q.substringBefore("ko whatsapp").substringBefore("whatsapp").replace("jarvis","").trim()
+   val num=findNumber(name)
+   if(num!=null){try{startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://wa.me/91"+num.filter{it.isDigit()}.takeLast(10)+"?text="+Uri.encode(msg))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));speak(name+" ko WhatsApp khol diya, send dabana hai")}catch(e:Exception){speak("WhatsApp nahi khula")}}
+   else speak(name+" ka number contact me nahi mila");return}
+  // SMS message offline
+  if((q.contains("message bhejo")||q.contains("sms"))&&!q.contains("whatsapp")){
+   val parts=raw.split(Regex("(?i)ki |कि "),limit=2);val msg=if(parts.size>1)parts[1] else "Hello"
+   var name=q.substringBefore("ko message").substringBefore("ko sms").replace("jarvis","").trim()
+   val num=findNumber(name)
+   if(num!=null){try{SmsManager.getDefault().sendTextMessage(num,null,msg,null,null);speak(name+" ko message bhej diya")}catch(e:Exception){speak("Message nahi gaya, SMS permission do")}}
+   else speak(name+" ka number nahi mila");return}
+  // Torch
+  if(q.contains("torch")||q.contains("flashlight")){val on=!q.contains("band")&&!q.contains("off");torch(on);speak(if(on)"Torch chalu kar di" else "Torch band kar di");return}
+  // Camera / photo / video
+  if(q.contains("video banao")||q.contains("video chalao")&&q.contains("camera")){startActivity(Intent(MediaStore.ACTION_VIDEO_CAPTURE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));speak("Video camera khol diya");return}
+  if(q.contains("photo")||q.contains("camera")){startActivity(Intent(MediaStore.ACTION_IMAGE_CAPTURE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));speak("Camera khol diya");return}
+  // Alarm: "subah 6 baje ka alarm lagao" / "6:30 ka alarm"
+  if(q.contains("alarm")){val nums=Regex("\\d+").findAll(q).map{it.value.toInt()}.toList()
+   if(nums.isNotEmpty()){var h=nums[0];val min=if(nums.size>1)nums[1] else 0
+    if((q.contains("sham")||q.contains("raat")||q.contains("evening"))&&h<12)h+=12
+    val i=Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR,h).putExtra(AlarmClock.EXTRA_MINUTES,min).putExtra(AlarmClock.EXTRA_SKIP_UI,true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    startActivity(i);speak(h.toString()+" baje "+min+" minute ka alarm laga diya")}else speak("Kitne baje ka alarm lagau?");return}
+  // Timer: "10 minute ka timer"
+  if(q.contains("timer")){val n=Regex("\\d+").find(q)?.value?.toIntOrNull()?:5
+   val sec=if(q.contains("second"))n else n*60
+   startActivity(Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH,sec).putExtra(AlarmClock.EXTRA_SKIP_UI,true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));speak(n.toString()+" ka timer laga diya");return}
+  // Volume
+  if(q.contains("awaaz")||q.contains("volume")||q.contains("awaz")){val am=getSystemService(AUDIO_SERVICE)as AudioManager;val max=am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+   when{q.contains("full")||q.contains("tez")->am.setStreamVolume(AudioManager.STREAM_MUSIC,max,0)
+    q.contains("mute")||q.contains("band")->am.setStreamVolume(AudioManager.STREAM_MUSIC,0,0)
+    q.contains("kam")||q.contains("dhire")->am.adjustStreamVolume(AudioManager.STREAM_MUSIC,AudioManager.ADJUST_LOWER,0)
+    else->am.adjustStreamVolume(AudioManager.STREAM_MUSIC,AudioManager.ADJUST_RAISE,0)}
+   speak("Awaaz kar di");return}
+  // Gaana control offline: agla / pichla / roko / chalao
+  if(q.contains("agla gana")||q.contains("next")){mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT);speak("Agla gana");return}
+  if(q.contains("pichla gana")||q.contains("previous")){mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS);speak("Pichla gana");return}
+  if(q.contains("gana roko")||q.contains("pause")||q.contains("gana band")){mediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE);speak("Gana rok diya");return}
+  if(q.contains("gana chalao")||q.contains("play")){mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY);speak("Gana chala diya");return}
+  // YouTube par gana/search (net lagega, ye online wala kaam hai)
+  if(q.contains("youtube")&&(q.contains("chalao")||q.contains("search")||q.contains("gana"))){
+   val query=q.replace("youtube par","").replace("youtube","").replace("chalao","").replace("jarvis","").trim()
+   try{startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://www.youtube.com/results?search_query="+Uri.encode(query))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));speak("YouTube par "+query+" khol diya")}catch(e:Exception){};return}
+  // Rasta / Maps
+  if(q.contains("rasta")||q.contains("map")||q.contains("location")){
+   val place=q.replace("ka rasta batao","").replace("rasta","").replace("jarvis","").trim()
+   startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("geo:0,0?q="+Uri.encode(place))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));speak(place+" ka rasta khol diya");return}
+  // Settings offline
+  if(q.contains("wifi")){startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));speak("WiFi setting khol di");return}
+  if(q.contains("bluetooth")){startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));speak("Bluetooth setting khol di");return}
+  if(q.contains("setting")){startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));speak("Setting khol di");return}
+  // Google search (online)
+  if(q.contains("google")||q.contains("search karo")){
+   val query=q.replace("google par","").replace("google","").replace("search karo","").replace("jarvis","").trim()
+   startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://www.google.com/search?q="+Uri.encode(query))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));speak(query+" search kar diya");return}
+  // Battery offline
+  if(q.contains("battery")){val bm=getSystemService(BATTERY_SERVICE)as BatteryManager;val lvl=bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);speak("Battery "+lvl+" percent hai");return}
+  // Vibrate / phone dhundo type
+  if(q.contains("vibrate")){try{(getSystemService(VIBRATOR_SERVICE)as Vibrator).vibrate(VibrationEffect.createOneShot(1000,VibrationEffect.DEFAULT_AMPLITUDE))}catch(e:Exception){};speak("Vibrate kar diya");return}
+
+  // POINT 3: Pehle OFFLINE dictionary, bina net jawab
+  offline(q)?.let{speak(it);return}
+  // Online: research bola ho ya net ho to Gemini / search
+  if(online()){speak("Research karke bata raha hu");thread{onlineAnswer(raw)}}
+  else speak("Net band hai, aur ye mere offline dictionary me nahi hai. Net chalu karke pucho to research karke dunga")}
+
+ fun openApp(name:String):Boolean{val pm=packageManager
+  val apps=pm.getInstalledApplications(PackageManager.GET_META_DATA)
+  fun label(a:android.content.pm.ApplicationInfo)=norm(pm.getApplicationLabel(a).toString())
+  val clean=name.replace(" ","")
+  val app=apps.firstOrNull{label(it)==name}
+   ?:apps.firstOrNull{label(it).replace(" ","")==clean}
+   ?:apps.firstOrNull{label(it).contains(name)}
+   ?:apps.firstOrNull{name.contains(label(it))&&label(it).length>2}
+   ?:apps.firstOrNull{it.packageName.lowercase().contains(clean)}
+   ?:return false
+  val i=pm.getLaunchIntentForPackage(app.packageName)?:return false
+  i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);startActivity(i);return true}
+
+ fun findNumber(name:String):String?{try{
+  val cur=contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER,ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME),null,null,null)?:return null
+  while(cur.moveToNext()){val n=norm(cur.getString(1)?:"");if(n.contains(name)||name.contains(n)){val num=cur.getString(0);cur.close();return num}}
+  cur.close()}catch(e:Exception){};return null}
+ fun torch(on:Boolean){try{val cm=getSystemService(CAMERA_SERVICE)as CameraManager;cm.setTorchMode(cm.cameraIdList[0],on)}catch(e:Exception){}}
+ fun mediaKey(code:Int){try{val am=getSystemService(AUDIO_SERVICE)as AudioManager;am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,code));am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP,code))}catch(e:Exception){}}
+ fun callNumber(n:String){try{startActivity(Intent(Intent.ACTION_CALL,Uri.parse("tel:$n")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))}catch(e:Exception){}}
+ fun callContact(name:String):Boolean{try{
+  val cur=contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER,ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME),null,null,null)?:return false
+  while(cur.moveToNext()){if(norm(cur.getString(1)?:"").contains(name)||name.contains(norm(cur.getString(1)?:""))){val num=cur.getString(0);cur.close();callNumber(num);return true}}
+  cur.close()}catch(e:Exception){};return false}
+
+ // OFFLINE dictionary - bina net ke jawab
+ fun offline(q:String):String?{val d=linkedMapOf(
+  "tumhara naam" to "Mera naam Jarvis hai, main tumhara assistant hu",
+  "kaise ho" to "Main bilkul theek hu, tum batao kya karna hai",
+  "hello" to "Hello bhai, bolo kya karna hai","hi jarvis" to "Hi, main sun raha hu",
+  "india ki capital" to "India ki capital New Delhi hai","bharat ki rajdhani" to "Bharat ki rajdhani New Delhi hai",
+  "rajdhani" to "Bharat ki rajdhani New Delhi hai",
+  "taj mahal" to "Taj Mahal Agra me hai, Shah Jahan ne banwaya tha",
+  "iron man" to "Iron Man Tony Stark hai, aur main usi ka Jarvis hu",
+  "joke" to "Teacher ne pucha homework kyu nahi kiya, student bola sir light chali gayi thi",
+  "thank" to "Welcome bhai","shukriya" to "Koi baat nahi bhai",
+  "paani" to "Paani ka formula H2O hai","suraj" to "Suraj ek taara hai, dharti uske chaaron or ghoomti hai",
+  "chand" to "Chand dharti ka upgrah hai")
+  return d.entries.firstOrNull{q.contains(it.key)}?.value}
+
+ fun onlineAnswer(q:String){ // Gemini key ho to usse, warna free search
+  val key=getSharedPreferences("jarvis",MODE_PRIVATE).getString("gemini_key","")?:""
+  if(key.isNotBlank()){try{
+   val url=URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent")
+   val c=url.openConnection()as HttpURLConnection;c.requestMethod="POST";c.setRequestProperty("Content-Type","application/json");c.setRequestProperty("x-goog-api-key",key);c.doOutput=true;c.connectTimeout=10000;c.readTimeout=15000
+   val body=JSONObject().put("contents",JSONArray().put(JSONObject().put("parts",JSONArray().put(JSONObject().put("text","Chhota sa jawab Hinglish me do, 2 line me: "+q)))))
+   c.outputStream.write(body.toString().toByteArray())
+   val txt=c.inputStream.bufferedReader().readText()
+   val ans=JSONObject(txt).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
+   Handler(Looper.getMainLooper()).post{speak(ans)};return}catch(e:Exception){}}
+  try{val u="https://api.duckduckgo.com/?q="+Uri.encode(q)+"&format=json&no_html=1"
+   val txt=URL(u).readText();val ans=JSONObject(txt).optString("AbstractText")
+   Handler(Looper.getMainLooper()).post{speak(if(ans.isNotBlank())ans else "Online research me saaf jawab nahi mila, Gemini key daal do to har sawal ka jawab dunga")}}
+  catch(e:Exception){Handler(Looper.getMainLooper()).post{speak("Net slow hai, dobara bolo")}}}
+}
+          JARVIS_EOF
+      - name: Write gradle files
+        run: |
+          cat > settings.gradle << 'JARVIS_EOF'
+          rootProject.name = 'Jarvis'
+          include ':app'
+          JARVIS_EOF
+          cat > build.gradle << 'JARVIS_EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+              id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
+          }
+          JARVIS_EOF
+          mkdir -p app
+          cat > app/build.gradle << 'JARVIS_EOF'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.example.jarvis'
+              compileSdk 34
+              sourceSets { main { manifest.srcFile '../src/main/AndroidManifest.xml'; java.srcDirs = ['../src/main/java'] } }
+              defaultConfig {
+                  applicationId 'com.example.jarvis'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 3
+                  versionName '3.0'
+              }
+              buildTypes { debug { minifyEnabled false } }
+              compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+              kotlinOptions { jvmTarget = '17' }
+          }
+          dependencies { implementation 'androidx.core:core-ktx:1.13.1' }
+          JARVIS_EOF
+      - name: Build APK
+        run: gradle assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jarvis-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
