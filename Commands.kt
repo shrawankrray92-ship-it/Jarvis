@@ -45,7 +45,13 @@ class Commands(
         "माँ" to listOf("mummy", "mom", "maa", "मम्मी"),
         "पापा" to listOf("papa", "pappa", "dad", "daddy"),
         "भैया" to listOf("bhaiya", "bhai", "भाई"),
-        "दीदी" to listOf("didi", "sister")
+        "दीदी" to listOf("didi", "sister"),
+        "mom" to listOf("mummy", "mommy", "maa", "मम्मी", "माँ"),
+        "mother" to listOf("mummy", "mom", "माँ"),
+        "dad" to listOf("papa", "daddy", "पापा"),
+        "father" to listOf("papa", "dad", "पापा"),
+        "brother" to listOf("bhai", "भैया", "भाई"),
+        "sister" to listOf("didi", "दीदी")
     )
 
     private val appAliases = linkedMapOf(
@@ -91,7 +97,7 @@ class Commands(
         return stopCmd(t) || smallTalk(t) || timeDate(t) || battery(t) || dictionary(t) ||
                 alarmTimer(t) || messaging(t) || phoneCall(t) || camera(t) || torch(t) ||
                 volume(t) || media(t) || ytSearch(t) || settingsCmd(t) || maps(t) ||
-                webSearch(t) || math(t) || openApp(t) || (explicit && questionFallback(t))
+                webSearch(t) || math(t) || installApp(t) || openApp(t) || (explicit && questionFallback(t))
     }
 
     // ---------------------------------------------------------------
@@ -277,29 +283,52 @@ class Commands(
     }
 
     private fun messaging(t: String): Boolean {
-        if (!t.contains(" को ")) return false
-        val m = rx(
+        val hindi = rx(
             "^(.+?)\\s+को\\s+(व्हाट्सएप|व्हाट्सऐप|वाट्सएप|whatsapp|मैसेज|मेसेज|एसएमएस|sms|message|text)" +
                     "(?:\\s+पर)?(?:\\s+(?:मैसेज|मेसेज|message))?\\s*(?:भेजो|भेज दो|करो|लिखो|बोलो|कहो|send)?\\s*(.*)$"
-        ).find(t) ?: return false
-        val name = m.groupValues[1].trim()
-        val kind = m.groupValues[2]
-        val body = rx("^(कि|की|that)\\s+").replace(m.groupValues[3].trim(), "")
+        ).find(t)
+        val englishTo = rx(
+            "^(?:send|message|text)\\s+(?:a\\s+)?(?:(?:whatsapp|wa)\\s+)?(?:message\\s+)?to\\s+(.+?)\\s+(?:on\\s+whatsapp\\s+)?(?:saying|that|with text)\\s+(.+)$"
+        ).find(t)
+        val englishReverse = rx(
+            "^(?:send|message|text)\\s+(.+?)\\s+to\\s+(.+?)\\s+(?:on\\s+whatsapp|via\\s+whatsapp)$"
+        ).find(t)
+        val name: String
+        val body: String
+        val rawKind: String
+        when {
+            hindi != null -> {
+                name = hindi.groupValues[1].trim()
+                rawKind = hindi.groupValues[2]
+                body = rx("^(कि|की|that|saying)\\s+").replace(hindi.groupValues[3].trim(), "")
+            }
+            englishTo != null -> {
+                name = englishTo.groupValues[1].trim()
+                body = englishTo.groupValues[2].trim()
+                rawKind = "whatsapp"
+            }
+            englishReverse != null -> {
+                body = englishReverse.groupValues[1].trim()
+                name = englishReverse.groupValues[2].trim()
+                rawKind = "whatsapp"
+            }
+            else -> return false
+        }
         val c = findContact(name)
         if (c == null) {
-            say("$name नाम का नंबर नहीं मिला")
+            say("$name नाम का contact नहीं मिला")
             return true
         }
-        val isWa = has(kind, "व्हाट्सएप", "व्हाट्सऐप", "वाट्सएप", "whatsapp")
+        val isWa = has(rawKind, "व्हाट्सएप", "व्हाट्सऐप", "वाट्सएप", "whatsapp", "wa") || englishTo != null || englishReverse != null
         if (isWa) {
-            val uri = Uri.parse("https://wa.me/" + intl(c.second) + "?text=" + Uri.encode(body))
+            val uri = Uri.parse("https://wa.me/" + intl(c.second) + if (body.isNotBlank()) "?text=" + Uri.encode(body) else "")
             val wa = Intent(Intent.ACTION_VIEW, uri).setPackage("com.whatsapp")
             if (!launch(wa)) launch(Intent(Intent.ACTION_VIEW, uri))
-            say("व्हाट्सएप खुल गया है, भेजने का बटन आप दबा दीजिए")
+            say(if (body.isBlank()) "${c.first} की WhatsApp chat खोल दी है" else "${c.first} के लिए message तैयार है. जाँचकर Send दबाइए")
         } else {
             val i = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + c.second)).putExtra("sms_body", body)
             launch(i)
-            say("मैसेज तैयार है, भेजने का बटन आप दबा दीजिए")
+            say("Message तैयार है. जाँचकर Send दबाइए")
         }
         return true
     }
@@ -311,7 +340,7 @@ class Commands(
         if (digits.length >= 7) {
             number = digits
         } else {
-            val name = rx("कॉल|फोन|फ़ोन|phone|call|डायल|dial|करो|कर दो|को|लगाओ|मिलाओ|जल्दी|प्लीज")
+            val name = rx("कॉल|फोन|फ़ोन|phone|call|डायल|dial|करो|कर दो|को|लगाओ|मिलाओ|जल्दी|प्लीज|please|my|now")
                 .replace(t, " ").replace(Regex("\\s+"), " ").trim()
             if (name.isEmpty()) {
                 say("किसको कॉल करूँ?")
@@ -427,7 +456,9 @@ class Commands(
         val patterns = listOf(
             rx("(?:यूट्यूब|youtube)\\s+पर\\s+(.+)"),
             rx("(?:गाना|गाने|सॉन्ग|song)\\s+(?:चलाओ|बजाओ|लगाओ|सुनाओ)\\s+(.+)"),
-            rx("^(.+?)\\s+(?:गाना|गाने|सॉन्ग|song)\\s+(?:चलाओ|बजाओ|लगाओ|सुनाओ)")
+            rx("^(.+?)\\s+(?:गाना|गाने|सॉन्ग|song)\\s+(?:चलाओ|बजाओ|लगाओ|सुनाओ)"),
+            rx("^play\\s+(.+?)\\s+(?:on\\s+)?youtube$"),
+            rx("^youtube\\s+(?:पर\\s+)?(.+?)\\s+(?:play|चलाओ|बजाओ)$")
         )
         var q: String? = null
         for (p in patterns) {
@@ -438,7 +469,7 @@ class Commands(
             }
         }
         val raw = q ?: return false
-        val query = rx("\\s*(चलाओ|बजाओ|लगाओ|सर्च करो|सर्च|खोजो|दिखाओ|देखो|सुनाओ|चला दो|करो)\\s*$").replace(raw, "").trim()
+        val query = rx("\\s*(चलाओ|बजाओ|लगाओ|सर्च करो|सर्च|खोजो|दिखाओ|देखो|सुनाओ|चला दो|करो|play|on youtube)\\s*$").replace(raw, "").trim()
         if (query.isEmpty()) return false
         val uri = Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(query))
         val yt = Intent(Intent.ACTION_VIEW, uri).setPackage("com.google.android.youtube")
@@ -560,11 +591,23 @@ class Commands(
     }
 
     // ---------------- कोई भी ऐप खोलना ----------------
+    private fun installApp(t: String): Boolean {
+        val m = rx("^(?:install|इंस्टॉल|इंस्टाल)\\s+(.+)$").find(t) ?: return false
+        val name = m.groupValues[1].trim().removeSuffix(" app").trim()
+        if (name.isBlank()) return false
+        val uri = Uri.parse("market://search?q=" + Uri.encode(name))
+        if (!launch(Intent(Intent.ACTION_VIEW, uri))) {
+            launch(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/search?q=" + Uri.encode(name) + "&c=apps")))
+        }
+        say("Play Store में $name खोज दिया है. Install आप confirm कर दीजिए")
+        return true
+    }
+
     private fun openApp(t: String): Boolean {
-        val verb = rx("खोलो|खोल दो|खोलिए|खोलना|ओपन करो|ओपन|open|चालू करो|स्टार्ट करो|लॉन्च करो|चला दो|चलाओ|ऑन करो|चलाइए")
+        val verb = rx("खोलो|खोल दो|खोलिए|खोलना|ओपन करो|ओपन|open|launch|start|run|चालू करो|स्टार्ट करो|लॉन्च करो|चला दो|चलाओ|ऑन करो|चलाइए")
         if (!verb.containsMatchIn(t)) return false
         var name = verb.replace(t, " ").replace(Regex("\\s+"), " ").trim()
-        name = rx("^(मेरा|मेरी|मेरे)\\s+").replace(name, "")
+        name = rx("^(मेरा|मेरी|मेरे|please|the)\\s+").replace(name, "")
         name = rx("\\s+(ऐप|एप|app|एप्लीकेशन)$").replace(name, "").trim()
         if (name.isEmpty()) return false
         var target = name
@@ -578,23 +621,19 @@ class Commands(
         val list = pm.queryIntentActivities(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0
         )
-        var best: ResolveInfo? = null
-        var bestLen = Int.MAX_VALUE
-        for (ri in list) {
-            val label = ri.loadLabel(pm).toString().lowercase(Locale.getDefault())
-            if (label.contains(target) || (label.length >= 3 && target.contains(label))) {
-                if (label.length < bestLen) {
-                    best = ri
-                    bestLen = label.length
-                }
-            }
-        }
+        val exact = list.firstOrNull { it.loadLabel(pm).toString().trim().equals(target, true) }
+        val best = exact ?: list
+            .map { it to it.loadLabel(pm).toString().lowercase(Locale.ROOT) }
+            .filter { (ri, label) -> label.contains(target) || target.contains(label) && label.length >= 3 }
+            .minByOrNull { (_, label) -> kotlin.math.abs(label.length - target.length) }
+            ?.first
         if (best == null) {
-            say("$name नहीं मिला")
+            say("$name नाम का app installed नहीं मिला. चाहें तो install $name बोलिए")
             return true
         }
         val li = pm.getLaunchIntentForPackage(best.activityInfo.packageName)
-        if (li != null) launch(li)
+        if (li == null || !launch(li)) say("$name को open नहीं कर पाया")
+        else say("${best.loadLabel(pm)} खोल रहा हूँ")
         return true
     }
 
