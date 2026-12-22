@@ -1613,7 +1613,7 @@ jobs:
           ls -la src/main/assets
       - name: Apply maintained app sources and JARVIS logo
         run: |
-          mkdir -p src/main/java/com/example/jarvis res/drawable
+          mkdir -p src/main/java/com/example/jarvis res/drawable src/main/res/drawable
           cp Commands.kt src/main/java/com/example/jarvis/Commands.kt
           cp AndroidManifest.xml src/main/AndroidManifest.xml
           cp res/drawable/ic_jarvis.xml src/main/res/drawable/ic_jarvis.xml
