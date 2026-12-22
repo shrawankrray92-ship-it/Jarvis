@@ -112,8 +112,6 @@ jobs:
                   Manifest.permission.READ_CONTACTS,
                   Manifest.permission.CALL_PHONE,
                   Manifest.permission.READ_PHONE_STATE,
-                  Manifest.permission.READ_CALL_LOG,
-                  Manifest.permission.ANSWER_PHONE_CALLS,
                   Manifest.permission.POST_NOTIFICATIONS
               )
 
@@ -192,14 +190,6 @@ jobs:
                   }
                   if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                       status.text = "माइक की अनुमति ज़रूरी है. सेटिंग में जाकर दीजिए."
-                      return
-                  }
-                  if (!Settings.canDrawOverlays(this) && !askedOverlay) {
-                      askedOverlay = true
-                      status.text = "Display over other apps चालू कीजिए"
-                      startActivity(
-                          Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
-                      )
                       return
                   }
                   val pm = getSystemService(PowerManager::class.java)
@@ -321,10 +311,10 @@ jobs:
               private val base = "https://generativelanguage.googleapis.com/v1beta/models"
 
               private val system = """
-          तुम "जारविस" हो, Iron Man के जारविस जैसा फ़ोन सहायक. यूज़र को "सर" कहकर बुलाओ.
+          तुम JARVIS हो, एक personal Android phone assistant. यूज़र Hindi, English या Hinglish में बोल सकता है.
           नियम:
-          1. जवाब हमेशा सरल हिंदी (देवनागरी) में दो, ज़्यादा से ज़्यादा 2 से 3 छोटे वाक्य. कोई मार्कडाउन, तारे, सूची या इमोजी नहीं.
-          2. अगर यूज़र फ़ोन पर कोई काम करवाना चाहता है (कॉल, मैसेज, ऐप खोलना, अलार्म, टाइमर, कैमरा, टॉर्च, आवाज़, गाना, रास्ता, सेटिंग, खोज), तो सिर्फ़ एक लाइन लिखो जो ACTION: से शुरू हो, और उसके बाद इनमें से किसी एक रूप में छोटा हिंदी कमांड हो:
+          1. यूज़र जिस भाषा में बोले, उसी भाषा या सरल Hinglish में 2-3 छोटे वाक्यों में जवाब दो. बिना जरूरत देवनागरी में मत बदलो.
+          2. अगर यूज़र फ़ोन पर कोई काम करवाना चाहता है (कॉल, मैसेज, ऐप खोलना, अलार्म, टाइमर, कैमरा, टॉर्च, आवाज़, गाना, रास्ता, सेटिंग, खोज), तो सिर्फ़ एक लाइन लिखो जो ACTION: से शुरू हो, और उसके बाद Hindi, English या Hinglish में छोटा कमांड हो:
           - मम्मी को कॉल करो
           - पापा को व्हाट्सएप पर मैसेज भेजो कि मैं लेट आऊँगा
           - राहुल को मैसेज भेजो कि मैं आ रहा हूँ
@@ -348,6 +338,11 @@ jobs:
           - अगला गाना
           - पिछला गाना
           - गाना रोको
+          - open whatsapp
+          - open youtube
+          - call mom
+          - send whatsapp message to Rahul saying I am on my way
+          - play Arijit Singh songs on YouTube
           3. समय, तारीख और बैटरी की जानकारी तुम्हारे पास नहीं है. इनके लिए ACTION: अभी कितने बजे हैं, ACTION: आज की तारीख क्या है, या ACTION: बैटरी कितनी है लिखो.
           4. बाकी सब बातों (सामान्य ज्ञान, गणित, सलाह, बातचीत) का सीधा और सही जवाब दो. पक्का पता न हो तो साफ़ कहो.
           """.trimIndent()
@@ -597,7 +592,7 @@ jobs:
 
               private fun buildNotif(text: String): Notification =
                   Notification.Builder(this, "jarvis")
-                      .setContentTitle("Jarvis चालू है")
+                      .setContentTitle("JARVIS is active")
                       .setContentText(text)
                       .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                       .setOngoing(true)
@@ -706,7 +701,11 @@ jobs:
                       recognizer?.destroy()
                   } catch (e: Exception) {
                   }
-                  recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+                  recognizer = if (Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+                      SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+                  } else {
+                      SpeechRecognizer.createSpeechRecognizer(this)
+                  }
                   recognizer?.setRecognitionListener(listener)
               }
 
@@ -722,6 +721,13 @@ jobs:
                   val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                       putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                       putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+                      if (Build.VERSION.SDK_INT >= 34) {
+                          putExtra("android.speech.extra.ENABLE_LANGUAGE_DETECTION", true)
+                          putStringArrayListExtra(
+                              "android.speech.extra.LANGUAGE_DETECTION_ALLOWED_LANGUAGES",
+                              arrayListOf("hi-IN", "en-IN")
+                          )
+                      }
                       putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                       putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
                       putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
@@ -776,7 +782,7 @@ jobs:
               private fun process(raw: String) {
                   val now = System.currentTimeMillis()
                   val text = nfc(raw.lowercase(Locale.getDefault())).trim()
-                  if (text.isNotEmpty()) updateNotif("सुना: " + text.take(60))
+                  if (text.isNotEmpty()) updateNotif("You said: " + text.take(60))
 
                   if (ringing && now < callDecisionUntil) {
                       if (callDecision(text)) return
@@ -1552,10 +1558,13 @@ jobs:
           }
           JARVIS_EOF
       - name: Build offline dictionary
-        continue-on-error: true
         run: |
+          set -euo pipefail
           mkdir -p src/main/assets
-          curl -sSL -o /tmp/ehd.csv "https://raw.githubusercontent.com/bdrillard/english-hindi-dictionary/master/English-Hindi%20Dictionary.csv"
+          if ! curl -fSL --retry 3 --retry-delay 2 -o /tmp/ehd.csv "https://raw.githubusercontent.com/bdrillard/english-hindi-dictionary/master/English-Hindi%20Dictionary.csv"; then
+            echo "Dictionary source unavailable; building the bundled starter dictionary."
+            rm -f /tmp/ehd.csv
+          fi
           python3 - <<'PY'
           import csv, sqlite3, os, unicodedata
           out = "src/main/assets/dict.db"
@@ -1564,22 +1573,32 @@ jobs:
               os.remove(tmp)
           en = {}
           hi = {}
-          with open("/tmp/ehd.csv", encoding="utf-8", newline="") as f:
-              r = csv.reader(f)
-              next(r, None)
-              for row in r:
-                  if len(row) < 2:
-                      continue
-                  e = unicodedata.normalize("NFC", row[0]).strip().lower()
-                  h = unicodedata.normalize("NFC", row[1]).strip()
-                  if not e or not h or len(e) > 40 or len(h) > 120:
-                      continue
-                  a = en.setdefault(e, [])
-                  if h not in a and len(a) < 4:
-                      a.append(h)
-                  b = hi.setdefault(h, [])
-                  if e not in b and len(b) < 4:
-                      b.append(e)
+          seed = {
+              "hello":"नमस्ते", "water":"पानी", "food":"भोजन", "home":"घर", "family":"परिवार",
+              "friend":"दोस्त", "book":"किताब", "phone":"फ़ोन", "computer":"कंप्यूटर", "love":"प्यार",
+              "good":"अच्छा", "bad":"बुरा", "help":"मदद", "time":"समय", "day":"दिन",
+              "night":"रात", "school":"विद्यालय", "work":"काम", "money":"पैसा", "happy":"खुश"
+          }
+          for e, h in seed.items():
+              en[e] = [h]
+              hi[h] = [e]
+          if os.path.exists("/tmp/ehd.csv") and os.path.getsize("/tmp/ehd.csv"):
+              with open("/tmp/ehd.csv", encoding="utf-8", newline="") as f:
+                  r = csv.reader(f)
+                  next(r, None)
+                  for row in r:
+                      if len(row) < 2:
+                          continue
+                      e = unicodedata.normalize("NFC", row[0]).strip().lower()
+                      h = unicodedata.normalize("NFC", row[1]).strip()
+                      if not e or not h or len(e) > 40 or len(h) > 120:
+                          continue
+                      a = en.setdefault(e, [])
+                      if h not in a and len(a) < 4:
+                          a.append(h)
+                      b = hi.setdefault(h, [])
+                      if e not in b and len(b) < 4:
+                          b.append(e)
           db = sqlite3.connect(tmp)
           db.execute("CREATE TABLE en (w TEXT PRIMARY KEY, h TEXT)")
           db.execute("CREATE TABLE hi (h TEXT PRIMARY KEY, e TEXT)")
@@ -1590,7 +1609,14 @@ jobs:
           os.replace(tmp, out)
           print("dictionary entries:", len(en), len(hi))
           PY
-          ls -la src/main/assets || true
+          test -s src/main/assets/dict.db
+          ls -la src/main/assets
+      - name: Apply maintained app sources and JARVIS logo
+        run: |
+          mkdir -p src/main/java/com/example/jarvis res/drawable
+          cp Commands.kt src/main/java/com/example/jarvis/Commands.kt
+          cp AndroidManifest.xml src/main/AndroidManifest.xml
+          cp res/drawable/ic_jarvis.xml src/main/res/drawable/ic_jarvis.xml
       - run: gradle assembleDebug --no-daemon
       - uses: softprops/action-gh-release@v2
         with:
