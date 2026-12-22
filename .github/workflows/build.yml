@@ -498,7 +498,6 @@ jobs:
           import android.content.IntentFilter
           import android.content.pm.PackageManager
           import android.content.pm.ServiceInfo
-          import android.media.AudioManager
           import android.net.Uri
           import android.os.Build
           import android.os.Bundle
@@ -525,13 +524,12 @@ jobs:
               private var ttsReady = false
               private var recognizer: SpeechRecognizer? = null
               private var commands: Commands? = null
-              private var audio: AudioManager? = null
               private var wakeLock: PowerManager.WakeLock? = null
 
               private var speaking = false
               private var awakeUntil = 0L
               private var lastInteraction = 0L
-              private var mutedMusic = false
+              private var recognitionActive = false
 
               private var ringing = false
               private var ringAnnounced = false
@@ -556,7 +554,6 @@ jobs:
                       stopSelf()
                       return
                   }
-                  audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
                   commands = Commands(this, { msg -> speak(msg) }, { handler.postDelayed({ stopSelf() }, 3000) })
                   tts = TextToSpeech(this, this)
                   createRecognizer()
@@ -576,7 +573,6 @@ jobs:
               override fun onDestroy() {
                   destroyed = true
                   handler.removeCallbacksAndMessages(null)
-                  unmuteNow()
                   try {
                       if (receiverRegistered) unregisterReceiver(callReceiver)
                   } catch (e: Exception) {
@@ -654,7 +650,6 @@ jobs:
               private fun speak(msg: String) {
                   val t = tts
                   if (t == null || !ttsReady) return
-                  unmuteNow()
                   speaking = true
                   handler.removeCallbacks(startRunnable)
                   try {
@@ -667,40 +662,11 @@ jobs:
               }
 
               // ------------------------------------------------------------
-              // बीप की आवाज़ कम करना (सिर्फ़ तब, जब संगीत न बज रहा हो)
-              private val unmuteRunnable = Runnable { unmuteNow() }
-
-              private fun muteFor(ms: Long) {
-                  val a = audio ?: return
-                  if (speaking) return
-                  try {
-                      if (!mutedMusic && !a.isMusicActive) {
-                          a.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
-                          mutedMusic = true
-                      }
-                  } catch (e: Exception) {
-                  }
-                  handler.removeCallbacks(unmuteRunnable)
-                  handler.postDelayed(unmuteRunnable, ms)
-              }
-
-              private fun unmuteNow() {
-                  handler.removeCallbacks(unmuteRunnable)
-                  if (!mutedMusic) return
-                  mutedMusic = false
-                  try {
-                      audio?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
-                  } catch (e: Exception) {
-                  }
-              }
-
-              // ------------------------------------------------------------
-              // लगातार सुनना
+              // लगातार सुनना: एक समय में केवल एक Recognition Session
               private fun createRecognizer() {
-                  try {
-                      recognizer?.destroy()
-                  } catch (e: Exception) {
-                  }
+                  recognitionActive = false
+                  try { recognizer?.cancel() } catch (_: Exception) {}
+                  try { recognizer?.destroy() } catch (_: Exception) {}
                   recognizer = if (Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
                       SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
                   } else {
@@ -709,66 +675,70 @@ jobs:
                   recognizer?.setRecognitionListener(listener)
               }
 
-              private fun listen(delay: Long = 500) {
-                  if (speaking) return
+              private fun listen(delay: Long = 700) {
+                  if (destroyed || speaking || recognitionActive) return
                   handler.removeCallbacks(startRunnable)
                   handler.postDelayed(startRunnable, delay)
               }
 
               private val startRunnable = Runnable {
-                  if (speaking) return@Runnable
-                  muteFor(1200)
+                  if (destroyed || speaking || recognitionActive) return@Runnable
                   val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                       putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                       putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
-                      if (Build.VERSION.SDK_INT >= 34) {
-                          putExtra("android.speech.extra.ENABLE_LANGUAGE_DETECTION", true)
-                          putStringArrayListExtra(
-                              "android.speech.extra.LANGUAGE_DETECTION_ALLOWED_LANGUAGES",
-                              arrayListOf("hi-IN", "en-IN")
-                          )
-                      }
+                      putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "hi-IN")
                       putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                       putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-                      putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
-                      putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
+                      putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+                      putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
                   }
                   try {
+                      if (recognizer == null) createRecognizer()
+                      recognitionActive = true
                       recognizer?.startListening(intent)
-                  } catch (e: Exception) {
-                      createRecognizer()
-                      listen(1500)
+                  } catch (_: Exception) {
+                      recognitionActive = false
+                      listen(1800)
                   }
               }
 
               private val listener = object : RecognitionListener {
                   override fun onResults(results: Bundle?) {
+                      recognitionActive = false
                       val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                       if (!list.isNullOrEmpty()) {
                           val pick = list.firstOrNull { wakeRegex.containsMatchIn(nfc(it.lowercase(Locale.getDefault()))) }
                               ?: list[0]
                           process(pick)
                       }
-                      listen(if (System.currentTimeMillis() < awakeUntil) 150 else 500)
+                      listen(if (System.currentTimeMillis() < awakeUntil) 250 else 700)
                   }
 
                   override fun onError(error: Int) {
-                      muteFor(900)
-                      if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                          listen(400)
-                      } else if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
-                          try {
-                              recognizer?.cancel()
-                          } catch (e: Exception) {
+                      recognitionActive = false
+                      if (destroyed || speaking) return
+                      when (error) {
+                          SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                              try { recognizer?.cancel() } catch (_: Exception) {}
+                              listen(1800)
                           }
-                          listen(1000)
-                      } else {
-                          createRecognizer()
-                          listen(2000)
+                          SpeechRecognizer.ERROR_CLIENT -> {
+                              createRecognizer()
+                              listen(1800)
+                          }
+                          SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> listen(700)
+                          SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                              updateNotif("Microphone permission required")
+                              listen(5000)
+                          }
+                          else -> {
+                              createRecognizer()
+                              listen(2500)
+                          }
                       }
                   }
 
-                  override fun onEndOfSpeech() { muteFor(900) }
+                  override fun onEndOfSpeech() {}
                   override fun onReadyForSpeech(p: Bundle?) {}
                   override fun onBeginningOfSpeech() {}
                   override fun onRmsChanged(rms: Float) {}
@@ -941,7 +911,6 @@ jobs:
           import android.content.pm.ResolveInfo
           import android.hardware.camera2.CameraCharacteristics
           import android.hardware.camera2.CameraManager
-          import android.media.AudioManager
           import android.net.Uri
           import android.os.BatteryManager
           import android.provider.AlarmClock
@@ -1613,7 +1582,7 @@ jobs:
           ls -la src/main/assets
       - name: Apply maintained app sources and JARVIS logo
         run: |
-          mkdir -p src/main/java/com/example/jarvis res/drawable src/main/res/drawable
+          mkdir -p src/main/java/com/example/jarvis src/main/res/drawable res/drawable
           cp Commands.kt src/main/java/com/example/jarvis/Commands.kt
           cp AndroidManifest.xml src/main/AndroidManifest.xml
           cp res/drawable/ic_jarvis.xml src/main/res/drawable/ic_jarvis.xml
